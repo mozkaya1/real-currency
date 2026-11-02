@@ -115,9 +115,9 @@ func handlerFunc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	container := title.Parent()
-
-	table := container.Find("table.w-full.flex.flex-col")
+	container := title.Closest("div.table-container")
+	// table := container.Find("table.w-full.flex.flex-col")
+	table := container.Find("table.home-currency-list")
 
 	if table.Length() == 0 {
 		fmt.Println("Table not found")
@@ -126,7 +126,7 @@ func handlerFunc(w http.ResponseWriter, r *http.Request) {
 
 	// Extract all data
 
-	table.Find("tr.table-row").Each(func(i int, row *goquery.Selection) {
+	table.Find("tr.home-currency-row").Each(func(i int, row *goquery.Selection) {
 		name := strings.TrimSpace(row.Find("span.table-name").Text())
 		price := strings.TrimSpace(row.Find("span.table-price").Text())
 		change := strings.TrimSpace(row.Find("span[dt='change']").Text()) // Web-site updated css ..
