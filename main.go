@@ -20,9 +20,9 @@ type Asset struct {
 type All struct {
 	Time        time.Time                   `json:"time"`
 	Status      string                      `json:"status"`
-	PrimeAssets map[string]Asset            `json:"prime_assets"`
+	PrimeAssets map[string]Asset            `json:"PrimeAssets"`
 	Others      map[string]Asset            `json:"others"`
-	Main        map[string]Asset            `json:"main"`
+	Main        map[string]Asset            `json:"Main"`
 	ByTitle     map[string]map[string]Asset `json:"by_title"` // scrape all table -
 }
 
