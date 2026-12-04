@@ -18,12 +18,12 @@ type Asset struct {
 }
 
 type All struct {
-	Time        time.Time                   `json:"time"`
-	Status      string                      `json:"status"`
+	Time        time.Time                   `json:"Time"`
+	Status      string                      `json:"Status"`
 	PrimeAssets map[string]Asset            `json:"PrimeAssets"`
-	Others      map[string]Asset            `json:"others"`
+	Others      map[string]Asset            `json:"Others"`
 	Main        map[string]Asset            `json:"Main"`
-	ByTitle     map[string]map[string]Asset `json:"by_title"` // scrape all table -
+	ByTitle     map[string]map[string]Asset `json:"By_title"` // scrape all table -
 }
 
 func getDovizResponse(ctx context.Context) (*http.Response, error) {
