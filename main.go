@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/PuerkitoBio/goquery"
 	"log"
@@ -19,19 +18,20 @@ type Asset struct {
 }
 
 type All struct {
-	Time        time.Time
-	Status      string
-	PrimeAssets map[string]Asset
-	Others      map[string]Asset
-	Main        map[string]Asset
+	Time        time.Time                   `json:"time"`
+	Status      string                      `json:"status"`
+	PrimeAssets map[string]Asset            `json:"prime_assets"`
+	Others      map[string]Asset            `json:"others"`
+	Main        map[string]Asset            `json:"main"`
+	ByTitle     map[string]map[string]Asset `json:"by_title"` // scrape all table -
 }
 
 func getDovizResponse(ctx context.Context) (*http.Response, error) {
 
 	url := "https://canlidoviz.com/"
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return nil, errors.New("Request error to canlidoviz.com!")
+		return nil, fmt.Errorf("Request error to canlidoviz.com! %w", err) // Better Error handling
 	}
 
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36 OPR/94.0.0.0")
@@ -39,18 +39,78 @@ func getDovizResponse(ctx context.Context) (*http.Response, error) {
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.Println(err)
-		return response, errors.New(response.Status)
+		return nil, fmt.Errorf("fetch error from canlidoviz.com: %w", err) // Removed nil pointer
 	}
 	return response, ctx.Err()
 
 }
 
+func extractRowAsset(row *goquery.Selection) (Asset, bool) {
+	name := strings.TrimSpace(row.Find(".table-name").First().Text())
+	if name == "" {
+		name = strings.TrimSpace(row.Find(".table-code").First().Text())
+	}
+
+	price := strings.TrimSpace(row.Find(".table-price, span[dt='amount']").First().Text())
+	change := strings.TrimSpace(row.Find("span[dt='change']").First().Text())
+
+	if name == "" && price == "" && change == "" {
+		return Asset{}, false
+	}
+
+	return Asset{
+		Name:   name,
+		Price:  price,
+		Change: change,
+	}, true
+}
+
+func parseAllTitledTables(doc *goquery.Document) map[string]map[string]Asset {
+	byTitle := make(map[string]map[string]Asset)
+
+	doc.Find(".table-title").Each(func(_ int, titleSel *goquery.Selection) {
+		title := strings.TrimSpace(titleSel.Text())
+		if title == "" {
+			return
+		}
+
+		var table *goquery.Selection
+		head := titleSel.Closest(".home-currency-section-head")
+		if head.Length() > 0 {
+			table = head.NextAllFiltered("table").First()
+			if table.Length() == 0 {
+				table = head.Parent().Find("table").First()
+			}
+		} else {
+			table = titleSel.Parent().NextAllFiltered("table").First()
+		}
+
+		if table == nil || table.Length() == 0 {
+			return
+		}
+
+		items := make(map[string]Asset)
+		table.Find("tbody tr, tr").Each(func(_ int, row *goquery.Selection) {
+			if asset, ok := extractRowAsset(row); ok && asset.Name != "" {
+				items[asset.Name] = asset
+			}
+		})
+
+		if len(items) > 0 {
+			byTitle[title] = items
+		}
+	})
+
+	return byTitle
+}
+
 func handlerFunc(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	var all All
+	var all All // defining initial struct ..
 	all.PrimeAssets = make(map[string]Asset)
 	all.Others = make(map[string]Asset)
 	all.Main = make(map[string]Asset)
+	all.ByTitle = make(map[string]map[string]Asset)
 	// context for 3rd party url timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
 	defer cancel()
@@ -58,22 +118,25 @@ func handlerFunc(w http.ResponseWriter, r *http.Request) {
 	response, err := getDovizResponse(ctx)
 	if err != nil {
 		log.Println(err)
+		http.Error(w, "Failed to fetch upstream data", http.StatusBadGateway) // Better error handling ..
 	}
+	defer response.Body.Close()
 
 	doc, err := goquery.NewDocumentFromReader(response.Body)
 	if err != nil {
 		log.Println(err)
+		http.Error(w, "Failed to parse HTML", http.StatusInternalServerError) // Better error handling //
 	}
 	// Wide Main Asset Added (Petrol)
-	doc.Find(".sm\\:last\\:mr-0").Each(func(index int, prime *goquery.Selection) {
-		nameSel := prime.Find(".wide-currency-name")
+	doc.Find(".wide-currency-name").Each(func(_ int, nameSel *goquery.Selection) {
+		card := nameSel.Parent()
 		name := strings.TrimSpace(nameSel.Text())
 
-		priceSel := prime.Find("span[dt='amount']")
-		price := strings.TrimSpace(priceSel.Text())
+		priceSel := card.Find("span[dt='amount']")
+		price := strings.TrimSpace(priceSel.First().Text())
 
-		changeSel := prime.Find("span[dt='change']")
-		change := strings.TrimSpace(changeSel.Text())
+		changeSel := card.Find("span[dt='change']")
+		change := strings.TrimSpace(changeSel.First().Text())
 
 		if name != "" {
 			all.Main[name] = Asset{
@@ -84,56 +147,24 @@ func handlerFunc(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 
-	doc.Find("table").Each(func(tableIndex int, table *goquery.Selection) {
-		if table.Find("span[dt='amount']").Length() > 0 &&
-			table.Find("span[dt='change']").Length() > 0 {
-			table.Find("tbody tr, tr.table-row-md, tr.table-row").Each(func(rowIndex int, row *goquery.Selection) {
-				// Extract data as above
-				codeSel := row.Find(".table-code, .table-name, span.items-center")
-				code := strings.TrimSpace(codeSel.First().Text())
+	// All titled table mapped ...
+	all.ByTitle = parseAllTitledTables(doc)
 
-				amountSel := row.Find("span[dt='amount']")
-				amount := strings.TrimSpace(amountSel.Text())
+	// Populate all tables data ..
+	for title, items := range all.ByTitle {
+		switch title {
+		case "Altın Fiyatları", "Döviz Kurları": // Prime Asset Table assigned ..
+			for k, v := range items {
+				all.PrimeAssets[k] = v
+			}
+		default: // All other tables mapped to Others
+			for k, v := range items {
+				all.Others[k] = v
+			}
 
-				changeSel := row.Find("span[dt='change']")
-				change := strings.TrimSpace(changeSel.Text())
-
-				if code != "" || amount != "" || change != "" {
-
-					all.Others[code] = Asset{Name: code, Price: amount, Change: change}
-				}
-			})
 		}
-	})
-
-	title := doc.Find("span.table-title").FilterFunction(func(i int, s *goquery.Selection) bool {
-		return strings.Contains(strings.TrimSpace(s.Text()), "Piyasa Özeti")
-	}).First()
-
-	if title.Length() == 0 {
-		fmt.Println("Title not found")
-		return
 	}
 
-	container := title.Closest("div.table-container")
-	// table := container.Find("table.w-full.flex.flex-col")
-	table := container.Find("table.home-currency-list")
-
-	if table.Length() == 0 {
-		fmt.Println("Table not found")
-		return
-	}
-
-	// Extract all data
-
-	table.Find("tr.home-currency-row").Each(func(i int, row *goquery.Selection) {
-		name := strings.TrimSpace(row.Find("span.table-name").Text())
-		price := strings.TrimSpace(row.Find("span.table-price").Text())
-		change := strings.TrimSpace(row.Find("span[dt='change']").Text()) // Web-site updated css ..
-		// change := strings.TrimSpace(row.Find("span.table-change").Text())
-
-		all.PrimeAssets[name] = Asset{Name: name, Price: price, Change: change}
-	})
 	time := time.Now()
 	all.Time = time
 	all.Status = response.Status
